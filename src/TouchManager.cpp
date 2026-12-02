@@ -255,12 +255,11 @@ void TouchManager::dispatchTouchMove(int id, const ofVec2f &p)
 	// update touch info
 	TouchEvent* event = eventIt->second;
 
-	// discard if same position as the previous touch
-	if (event->prevPosition == p) {
+	if (event->position == p) {
 		return;
 	}
 
-	event->travelDistance += fabs(event->prevPosition.x - event->position.x) + fabs(event->prevPosition.y - event->position.y); //manhattan distance to save some cpu
+	event->travelDistance += fabs(p.x - event->position.x) + fabs(p.y - event->position.y);
 	event->prevPosition = event->position;
 	event->prevVelocity = event->velocity;
 	event->prevTimestamp = event->timestamp;
@@ -324,8 +323,9 @@ void TouchManager::dispatchTouchUp(int id, const ofVec2f &p)
 		return;
 	}
 
-	// update touch info
+	// Include movement in the final position sample in the gesture distance.
 	TouchEvent* event = eventIt->second;
+	event->travelDistance += fabs(p.x - event->position.x) + fabs(p.y - event->position.y);
 	event->prevPosition = event->position;
 	event->prevVelocity = event->velocity;
 	event->prevTimestamp = event->timestamp;
@@ -364,25 +364,23 @@ void TouchManager::dispatchTouchUp(int id, const ofVec2f &p)
 
 void TouchManager::dispatchTouchScroll(int id, const ofVec2f& p, const ofVec2f& scroll)
 {
-	TouchEvent *event = new TouchEvent();
-	event->id = id;
-	event->firstPosition = event->position = event->prevPosition = p;
-	event->scroll = scroll;
+	Node* receiver = getComponentUnder(p);
+	if (!receiver) return;
 
-	Node *receiver = getComponentUnder(p);
-	if (receiver == NULL) {
-		ofLogError("TouchManager","could not find node for touchScroll");
-		return;
-	}
+	TouchEvent event;
+	event.id = id;
+	event.firstPosition = event.position = event.prevPosition = p;
+	event.scroll = scroll;
+	event.type = TouchEvent::TYPE_SCROLLWHEEL;
+	const bool wasTouched = receiver->bNodeTouched;
+	const int currentTouch = receiver->nodeCurrentTouchId;
+	event.setReceiver(receiver);
+	receiver->bNodeTouched = wasTouched;
+	receiver->nodeCurrentTouchId = currentTouch;
+	event.lastSeenAbove = receiver;
 
-	event->setReceiver(receiver);
-	event->lastSeenAbove = receiver;
-	event->type = TouchEvent::TYPE_SCROLLWHEEL;
-
-	// dispatch the event to the receiver
-	receiver->touchScroll(id, event);
-
-	ofNotifyEvent(eventEveryTouchScroll, *event, this);
+	receiver->touchScroll(id, &event);
+	ofNotifyEvent(eventEveryTouchScroll, event, this);
 }
 
 void TouchManager::endTouch(int id)
