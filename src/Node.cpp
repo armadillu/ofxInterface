@@ -8,7 +8,70 @@
 
 #include "Node.h"
 
+#include <algorithm>
+
+#if defined(GLM_SWIZZLE) || OF_VERSION_MINOR >= 10
+#include "ofGLProgrammableRenderer.h"
+#endif
+
 namespace ofxInterface {
+
+namespace {
+
+struct RenderEntry {
+	Node* node;
+	float plane;
+};
+
+void collectRenderNodes(Node& node, bool forceAll, std::vector<RenderEntry>& nodes)
+{
+	if (!forceAll && !node.getVisible()) {
+		return;
+	}
+
+	nodes.push_back({&node, node.getGlobalPlane()});
+	for (Node* child : node.getChildren()) {
+		collectRenderNodes(*child, forceAll, nodes);
+	}
+}
+
+#if defined(GLM_SWIZZLE) || OF_VERSION_MINOR >= 10
+const glm::mat4 identityTransform(1.0f);
+
+void applyTransform(ofBaseRenderer& renderer, const glm::mat4& transform)
+{
+	if (transform[0] == identityTransform[0] &&
+		transform[1] == identityTransform[1] &&
+		transform[2] == identityTransform[2] && transform[3].w == 1.0f) {
+		if (transform[3] != identityTransform[3]) {
+			renderer.translate(transform[3].x, transform[3].y, transform[3].z);
+		}
+		return;
+	}
+	renderer.multMatrix(transform);
+}
+#endif
+
+void applyNodeTransform(ofBaseRenderer& renderer, const ofNode& node)
+{
+#if defined(GLM_SWIZZLE) || OF_VERSION_MINOR >= 10
+	// Cairo and fixed-function GL handle translation and matrix multiplication differently.
+	if (renderer.getType() == ofGLProgrammableRenderer::TYPE) {
+		const ofNode* parent = node.getParent();
+		// Read transforms at draw time so earlier callbacks can still move later nodes.
+		if (!parent || (!parent->getParent() && parent->getLocalTransformMatrix() == identityTransform)) {
+			applyTransform(renderer, node.getLocalTransformMatrix());
+		}
+		else {
+			applyTransform(renderer, node.getGlobalTransformMatrix());
+		}
+		return;
+	}
+#endif
+	renderer.multMatrix(node.getGlobalTransformMatrix());
+}
+
+} // namespace
 
 #ifdef OFXUINODE_DEBUG
 ofColor Node::defaultNodeColor = ofColor(200, 200, 0);
@@ -83,6 +146,7 @@ Node::Node()
 	bNodeAllowOneTouch = mom.bNodeAllowOneTouch;
 	bNodeUpdateWhenHidden = mom.bNodeUpdateWhenHidden;
 	bNodeTouched = mom.bNodeTouched;
+	bPreserveDrawStyle = mom.bPreserveDrawStyle;
 	nodeCurrentTouchId = -1;
 #ifdef OLDSORT
 	sameDepthOffset = ofRandom(0, 1);
@@ -189,72 +253,56 @@ void Node::drawBounds()
 
 void Node::render(bool forceAll)
 {
-	std::list<Node*> sortedNodes;
-	std::list<Node*>::iterator it;
-
-	if (forceAll) {
-		// get all nodes (visible and invisible)
-		getSubTreeList(sortedNodes);
-	}
-	else {
-		// get only visible nodes
-		getVisibleSubTreeList(sortedNodes);
-	}
-
-	// sort scene by z (+z goes outside of the screen), plane is z
-	sortedNodes.sort(Node::bottomPlaneFirst);
-
-	for (it=sortedNodes.begin(); it!=sortedNodes.end(); it++)
-	{
-		ofPushStyle();
-		ofPushMatrix();
-		ofMultMatrix((*it)->getGlobalTransformMatrix());
-		// use anchor
-
-		if ((*it)->getGlobalRenderClip()) {
-			(*it)->enableScissor((*it)->getRenderClipRect());
-		}
-
-		(*it)->draw();
-
-		if ((*it)->getGlobalRenderClip()) {
-			(*it)->disableScissor();
-		}
-
-		ofPopMatrix();
-		ofPopStyle();
-	}
+	renderSubtree(forceAll, false);
 }
 
 void Node::renderDebug(bool forceAll)
 {
-	// sort scene by z (+z goes outside of the screen), plane is z
-	std::list<Node*> sortedNodes;
-	std::list<Node*>::iterator it;
+	renderSubtree(forceAll, true);
+}
 
-	if (forceAll) {
-		// get all nodes (visible and invisible)
-		getSubTreeList(sortedNodes);
+void Node::renderSubtree(bool forceAll, bool debug)
+{
+	std::vector<RenderEntry> nodes;
+	collectRenderNodes(*this, forceAll, nodes);
+
+	const auto bottomPlaneFirst = [](const RenderEntry& a, const RenderEntry& b) {
+#ifdef OLDSORT
+		return Node::bottomPlaneFirst(a.node, b.node);
+#else
+		return a.plane < b.plane;
+#endif
+	};
+	if (!std::is_sorted(nodes.begin(), nodes.end(), bottomPlaneFirst)) {
+		std::stable_sort(nodes.begin(), nodes.end(), bottomPlaneFirst);
 	}
-	else {
-		// get only visible nodes
-		getVisibleSubTreeList(sortedNodes);
-	}
 
-	// sort scene by z (+z goes outside of the screen), plane is z
-	sortedNodes.sort(Node::bottomPlaneFirst);
+	for (const auto& entry : nodes) {
+		Node& node = *entry.node;
+		const auto renderer = ofGetCurrentRenderer();
+		const bool preserveStyle = debug || node.getPreserveDrawStyle();
+		if (preserveStyle) {
+			renderer->pushStyle();
+		}
+		renderer->pushMatrix();
+		applyNodeTransform(*renderer, node);
 
-	for (it=sortedNodes.begin(); it!=sortedNodes.end(); it++)
-	{
-		ofPushStyle();
-		ofPushMatrix();
-		ofMultMatrix((*it)->getGlobalTransformMatrix());
-		// use anchor
-
-		(*it)->drawDebug();
-
-		ofPopMatrix();
-		ofPopStyle();
+		if (debug) {
+			node.drawDebug();
+		}
+		else {
+			if (node.getGlobalRenderClip()) {
+				node.enableScissor(node.getRenderClipRect());
+			}
+			node.draw();
+			if (node.getGlobalRenderClip()) {
+				node.disableScissor();
+			}
+		}
+		renderer->popMatrix();
+		if (preserveStyle) {
+			renderer->popStyle();
+		}
 	}
 }
 

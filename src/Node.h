@@ -109,6 +109,11 @@ public:
 	 */
 	void render(bool forceAll = false);
 	void renderDebug(bool forceAll = false);	// same as render but calls drawDebug instead of draw.
+
+	// Enabled by default. Disable only when draw() and any scissor hooks
+	// leave the incoming openFrameworks style intact. Debug drawing always preserves it.
+	void setPreserveDrawStyle(bool preserve) { bPreserveDrawStyle = preserve; }
+	bool getPreserveDrawStyle() const { return bPreserveDrawStyle; }
     
     /******
      * call the 'update' function of !!visible!! children
@@ -469,7 +474,10 @@ private:
 	bool bNodeAllowOneTouch;
 	bool bNodeUpdateWhenHidden;
 	bool bNodeTouched;
+	bool bPreserveDrawStyle = true;
 	int nodeCurrentTouchId;
+
+	void renderSubtree(bool forceAll, bool debug);
 
 #ifdef OLD_SORT
     /******
